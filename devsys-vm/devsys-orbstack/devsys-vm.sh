@@ -425,6 +425,62 @@ select_dev_user() {
   as_root visudo -cf "$sudoers" >/dev/null 2>&1 || { warn "Invalid sudoers drop-in for $user; removing it."; as_root rm -f "$sudoers"; }
   printf '%s' "$user"
 }
+# Root runs Claude too, and root bypasses every filesystem permission, so it
+# needs its own confinement. Not ~/work-scoped (root has no work dir and does
+# admin across the box) -- instead: stay out of the dev users' homes and away
+# from credentials. Written only if absent, so a hand-tuned file survives.
+
+# Note the asymmetry between the two layers, which is deliberate:
+#   sandbox denyRead //home/       -> blunt; shell commands get no /home at all
+#   permissions.deny //home/*/.ssh -> narrow; only the secret subpaths
+# A blanket Read(//home/**) in permissions.deny also blocks root from
+# administering the dev users' own config files, which is a normal admin task
+# on this VM. Keep the blunt instrument in the sandbox and the scalpel in the
+# permission rules.
+setup_root_claude() {
+  as_root install -d -m 0755 /root/.claude
+  [[ -f /root/.claude/settings.json ]] && return 0
+  as_root tee /root/.claude/settings.json >/dev/null <<'CLAUDEJSON'
+{
+  "permissions": {
+    "defaultMode": "auto",
+    "deny": [
+      "Read(//home/*/.ssh/**)",
+      "Read(//home/*/.aws/**)",
+      "Read(//home/*/.gnupg/**)",
+      "Read(//home/*/.config/gh/**)",
+      "Read(//**/.ssh/**)",
+      "Read(//**/.aws/**)",
+      "Read(//**/.gnupg/**)",
+      "Read(//**/.netrc)",
+      "Read(//**/.pgpass)",
+      "Read(//**/.npmrc)",
+      "Read(//**/.env)",
+      "Read(//**/.env.*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "enableWeakerNestedSandbox": true,
+    "filesystem": {
+      "denyRead": [
+        "//home/",
+        "~/.ssh",
+        "~/.aws",
+        "~/.gnupg",
+        "~/.netrc",
+        "~/.pgpass",
+        "~/.npmrc",
+        "~/.claude/.credentials.json",
+        "//**/.env",
+        "//**/.env.*"
+      ]
+    }
+  }
+}
+CLAUDEJSON
+  as_root chmod 0644 /root/.claude/settings.json
+}
 configure_user() {
   local user=$1 home; home=$(getent passwd "$user" | cut -d: -f6); [[ -n $home ]] || return 1
   # NB: GNU `install -d` gives *intermediate* parents (like ~/.config) the
@@ -435,6 +491,48 @@ configure_user() {
     "$home/.config" "$home/.config/devsys" \
     "$home/work" "$home/.claude" "$home/.codex" "$home/.gemini"
   as_root chown "$user:$user" "$home/.config"
+  # Confine Claude Code to ~/work and keep it away from credentials.
+    # Two layers, because neither covers the other:
+    #   permissions.deny -> Claude's own Read/Edit/Grep tools
+    #   sandbox          -> shell commands, enforced by bubblewrap
+    # Requires bubblewrap AND SOCAT (see APT_BUILD): with either missing Claude
+    # Code reports "Sandbox disabled" and runs commands UNSANDBOXED -- it fails
+    # OPEN, not closed. enableWeakerNestedSandbox is required on OrbStack/LXC
+    # guests, which otherwise die with "write /proc/self/uid_map: Operation not
+    # permitted". allowRead re-opens READS ONLY, so an allowWrite is required or
+    # the user's own repo becomes read-only to shell commands.
+    # Skipped when DEVSYS_SHARED_CLAUDE is on: that mode points
+    # CLAUDE_CONFIG_DIR at $SHARED_CLAUDE_DIR, so a per-home file is not read.
+    if [[ ${DEVSYS_SHARED_CLAUDE:-} != 1 && ! -f $home/.claude/settings.json ]]; then
+      as_root tee "$home/.claude/settings.json" >/dev/null <<'CLAUDEJSON'
+{
+  "permissions": {
+    "defaultMode": "auto",
+    "deny": [
+      "Read(//**/.ssh/**)",
+      "Read(//**/.aws/**)",
+      "Read(//**/.gnupg/**)",
+      "Read(//**/.netrc)",
+      "Read(//**/.pgpass)",
+      "Read(//**/.npmrc)",
+      "Read(//**/.env)",
+      "Read(//**/.env.*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "enableWeakerNestedSandbox": true,
+    "filesystem": {
+      "denyRead": ["~/"],
+      "allowRead": ["~/work", "~/.gitconfig", "~/.config/gh"],
+      "allowWrite": ["~/work"]
+    }
+  }
+}
+CLAUDEJSON
+      as_root chown "$user:$user" "$home/.claude/settings.json"
+      as_root chmod 0644 "$home/.claude/settings.json"
+    fi
   [[ -f $home/.codex/config.toml ]] || printf '%s\n' '# Devsys leaves Codex approval/sandbox at secure defaults.' | as_root tee "$home/.codex/config.toml" >/dev/null
   local tmp; tmp=$(mktemp)
   [[ -f $home/.zshrc ]] && as_root cat "$home/.zshrc" > "$tmp" 2>/dev/null || true
@@ -574,6 +672,7 @@ cmd_install() {
   # Shared-Claude setup (before the user block, so 'devs' exists when the user
   # is enrolled).  Runs even with 'install none' so it can retrofit a live VM.
   [[ ${DEVSYS_SHARED_CLAUDE:-} == 1 ]] && run_step "Shared Claude login" setup_shared_claude || true
+  run_step "Root Claude confinement" setup_root_claude || warn "Could not write root Claude settings."
   # Per-user + Tailscale (skipped only when no user is requested/derivable).
   if [[ -n ${DEVSYS_USER:-} || ${DEVSYS_UNATTENDED:-} != 1 ]]; then
     local user; user=$(select_dev_user)
