@@ -52,7 +52,7 @@ MISE_CLOUD="gh@2.96.0 flyctl@0.4.78"
 NPM_CLOUD="neonctl@3.1.1 @tigrisdata/cli@3.7.0"
 NPM_AI="@anthropic-ai/claude-code@2.1.227 @openai/codex@0.147.0 @google/gemini-cli@0.54.4 opencode-ai@1.18.16"
 APT_BASE="ca-certificates curl wget file git gnupg lsb-release sudo unzip zip vim less htop ncdu rsync tmux openssh-client iputils-ping dnsutils net-tools locales bash-completion nftables"
-APT_BUILD="build-essential pkg-config bubblewrap procps python3-pip python3-venv"
+APT_BUILD="build-essential pkg-config bubblewrap socat procps python3-pip python3-venv"
 APT_DATA="redis-server postgresql-client"
 # z: arrow-key tmux session/window picker from amitpareek/devsys.  Pinned to a
 # commit AND a checksum, so the file that runs is exactly the one reviewed.
